@@ -114,7 +114,8 @@ class Request:
     repository is the bundle's registry path, 'host/name'. config is
     the job's parsed hook configuration and hooks the ids it will run,
     or None for all of them. password is a registry token, needed only
-    while a bundle's package is private.
+    while a bundle's package is private. root is the directory holding
+    the configuration, None for the working directory.
     """
 
     repository: str
@@ -123,6 +124,7 @@ class Request:
     hooks: Collection[str] | None
     work: Path
     password: str = ""
+    root: Path | None = None
 
 
 def pull(
@@ -156,7 +158,7 @@ def pull(
     if index is None:
         raise RegistryError("the verified index is not a JSON object")
     install.check_fit(index, runner)
-    chosen = selection.select(index, request.config, request.hooks)
+    chosen = selection.select(index, request.config, request.hooks, request.root)
     if not chosen.environments:
         # Installing nothing would still report an install, to a caller
         # that may have made one a condition.

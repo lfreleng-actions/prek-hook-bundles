@@ -52,10 +52,12 @@ steps:
 
 The action trusts bundles published from the default branch of the
 repository that supplied the action, so the commit a caller pins is
-the root of trust. It needs an empty prek store, at `PREK_HOME` where
-the job sets it and `~/.cache/prek` otherwise, and it never fails a job
-that could have run without it: when no bundle fits, or one fails
-verification, prek builds its environments as usual.
+the root of trust. It needs an empty prek store, the one prek itself
+will use: `PREK_HOME` where the job sets it, and otherwise `prek` in
+the XDG cache directory, `~/.cache/prek` unless `XDG_CACHE_HOME` names
+another. It never fails a job that could have run without it: when no
+bundle fits, or one fails verification, prek builds its environments
+as usual.
 
 ### Inputs
 

@@ -264,7 +264,15 @@ def _remote(url: str, rev: object, hook: dict[str, object]) -> Key | str:
 
 def requirements(config: object) -> tuple[list[tuple[Key, str]], list[str]]:
     """Return a configuration's (key, hook id) pairs, and notes."""
-    found: list[tuple[Key, str]] = []
+    found, notes = declarations(config)
+    return [(key, name) for key, name, _ in found], notes
+
+
+def declarations(
+    config: object,
+) -> tuple[list[tuple[Key, str, dict[str, object]]], list[str]]:
+    """Return each hook declaration's key, id and mapping, and notes."""
+    found: list[tuple[Key, str, dict[str, object]]] = []
     notes: list[str] = []
     top = values.mapping(config)
     repos = values.sequence(top.get("repos")) if top else None
@@ -296,7 +304,7 @@ def requirements(config: object) -> tuple[list[tuple[Key, str]], list[str]]:
             if isinstance(key, str):
                 notes.append(key)
             elif key is not None:
-                found.append((key, name))
+                found.append((key, name, hook))
     return found, notes
 
 

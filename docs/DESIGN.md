@@ -143,6 +143,14 @@ its repository. `prek list` reads a repository's manifest and installs
 nothing. The stage leaves the toolchains, the clones and the seed
 environments, and the builder commits that state as an image.
 
+Cloning runs no code from a hook repository, but prek writes each
+clone's marker, `.prek-repo.json`, with an ordinary write once the
+checkout is in place, and the write follows a symbolic link that a
+repository commits under that name, to a toolchain for instance. So
+after each unit's `prek list`, the stage stops
+if any clone's marker is not a regular file, and the builder then
+commits and exports nothing from it.
+
 **A unit can be more than one environment.** A unit is what
 configurations say of a hook, and two hooks of one repository can look
 alike there while the repository's manifest gives them different
@@ -151,7 +159,22 @@ pair: the manifest gives the second a Go dependency and the first none.
 So the builder reads each manifest from the base stage's clones, before
 any hook code has run, and splits a unit into one *build* for each
 distinct language and set of dependencies. Hooks that agree on both
-share a build.
+share a build. A hook the manifest asks a `language_version` for gets
+no build: prek keeps that request and builds the hook an environment of
+its own, which a bundle's one toolchain for the language cannot serve,
+as for a hook whose configuration asks for a version. Nor does a Python
+hook with no dependencies whose entry script may carry PEP 723 inline
+metadata. prek reads that script and takes its dependencies and Python
+version over the manifest's, so two hooks the manifest describes alike
+can need different environments. Reading the clone archive, the builder
+notes each file that opens a `# /// script` block, each file too large
+to read, and each symbolic link, whose target it does not follow. It
+declines a hook whose entry names one of those, or that it cannot place
+as a plain path inside the clone. It also declines a hook id the
+manifest defines more than once, since prek uses the first definition,
+and builds nothing from a manifest any item of which is not a hook with
+a string id: prek reads a YAML number there as text, so such an id
+could repeat another.
 
 **Each build** then runs in a container of its own, started from that
 image and removed afterwards. Its configuration names the hooks that
@@ -235,7 +258,9 @@ Every member of every archive must also pass the rules in
 The assembler leaves out a build that breaks any rule and reports it
 in the index, as it does a unit with nothing to build: one whose
 repository did not clone, or whose hooks its manifest does not define.
-The lint job then builds that environment itself.
+It reports a hook the manifest asks a language version for, and one
+declined for PEP 723 metadata, the same way. The lint job then builds
+that environment itself.
 
 ## Publishing
 
@@ -295,8 +320,16 @@ argument:
 5. Select blobs: compare the requirements in the job's own
    configuration, optionally limited to the hooks the job runs, with
    the requirements in the index. The selection is the matching
-   environments, their clones and their toolchains. If no environment
-   matches, stop: the bundle has nothing for this job.
+   environments, their clones and their toolchains. A local Python
+   hook with no dependencies whose entry script, beside the
+   configuration or at a Git root above it or above the working
+   directory (where prek looks when given `--config`), may carry PEP 723
+   metadata does not match the seed:
+   prek would build it an environment of its own. Nor does a remote
+   hook whose configuration names its own `entry` match a Python
+   environment without dependencies: that script is in the hook's
+   clone, which the job does not have before it installs. If no
+   environment matches, stop: the bundle has nothing for this job.
 6. Download each selected blob by the digest the index gives, and
    check it against that digest.
 7. Install.
@@ -310,9 +343,10 @@ on the registry's own host and nowhere else. The code refuses a login
 challenge that names another host, and one that comes from the host a
 blob request redirects to.
 
-The store is `PREK_HOME` where the job sets it, and `~/.cache/prek`
-otherwise: the place prek itself will look. A bundle built for any
-other path does not fit.
+The store is the place prek itself will look, found as prek finds it:
+`PREK_HOME` where the job sets it, and otherwise `prek` in the XDG
+cache directory: an absolute `XDG_CACHE_HOME`, or else `~/.cache`. A
+bundle built for any other path does not fit.
 
 The action takes the publisher to be the repository that supplied the
 action's own code. A caller pins the action by commit, and that pin is

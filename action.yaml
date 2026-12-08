@@ -7,7 +7,9 @@
 # Installs prebuilt prek hook environments into an empty prek store, so
 # that the prek a lint job runs next finds them and builds nothing.
 # Call it before the hooks run, on the runner that will run them. The
-# store is PREK_HOME where the job sets it, and ~/.cache/prek otherwise.
+# store is the one prek itself will use: PREK_HOME where the job sets
+# it, and otherwise prek/ in the XDG cache directory, ~/.cache/prek
+# unless XDG_CACHE_HOME names another.
 #
 # It fetches the bundle published for the runner's image, architecture
 # and prek release, verifies that this repository's build workflow
@@ -112,10 +114,9 @@ runs:
             ;;
         esac
         registry="${INPUT_REGISTRY:-ghcr.io/${PUBLISHER,,}}"
-        # The store prek will use: PREK_HOME where the job sets it. A
-        # bundle built for any other location is declined, not
-        # installed where prek would never look.
-        store="${PREK_HOME:-${HOME}/.cache/prek}"
+        # The installer finds the store as prek will, from PREK_HOME and
+        # XDG_CACHE_HOME. A bundle built for any other location is
+        # declined, not installed where prek would never look.
         # 'shell: bash' runs with errexit, and nothing past the input
         # checks may fail a job that could run without a bundle, so
         # each command that can fail says what happens when it does.
@@ -128,7 +129,7 @@ runs:
             --registry "${registry}" --publisher "${PUBLISHER}" \
             --prek-version "${INPUT_PREK_VERSION}" \
             --hook-config "${INPUT_CONFIG_PATH}" --hooks "${INPUT_HOOKS}" \
-            --prek-home "${store}" --work "${work}")" || code=$?
+            --work "${work}")" || code=$?
           # The downloaded blobs are installed or useless by now.
           rm -rf "${work}" || true
         fi

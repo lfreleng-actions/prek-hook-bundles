@@ -100,12 +100,194 @@ class SelectTest(_Case):
         self.assertEqual((chosen.environments, chosen.wanted), (1, 1))
         self.assertEqual(chosen.missing, ())
 
+    def test_remote_hook_with_another_entry_is_missing(self) -> None:
+        """A configuration's own entry may declare another environment.
+
+        prek reads PEP 723 metadata from the entry it runs, for a Python
+        hook with no dependencies, and the fixture's 'ruff' environment
+        is one. The script is in the hook's clone, which the job has not
+        got yet, so the hook is reported missing rather than guessed at.
+        """
+        hook = {"id": "ruff", "entry": "tools/lint.py"}
+        chosen = self.select({"repo": RUFF, "rev": REV, "hooks": [hook]})
+        self.assertEqual((chosen.blobs, chosen.environments), ((), 0))
+        self.assertEqual(chosen.missing, (f"{RUFF} (ruff)",))
+
+    def test_remote_hook_with_another_entry_and_dependencies(self) -> None:
+        """With dependencies prek reads no script, so the entry is moot."""
+        requested = {"repo": RUFF, "rev": REV, "language": "", "dependencies": ["x"]}
+        environment = {
+            "requested": requested,
+            "hooks": ["ruff"],
+            "language": "python",
+            "dependencies": ["x"],
+            "blob": "environment",
+        }
+        index: dict[str, object] = {"environments": [environment]}
+        hook = {
+            "id": "ruff",
+            "entry": "tools/lint.py",
+            "additional_dependencies": ["x"],
+        }
+        config = {"repos": [{"repo": RUFF, "rev": REV, "hooks": [hook]}]}
+        chosen = selection.select(index, config)
+        self.assertEqual((chosen.environments, chosen.missing), (1, ()))
+
+    def test_entry_override_is_one_revisions(self) -> None:
+        """An entry set at one revision leaves the hook at another served."""
+        other = "0" * 40
+        config = {
+            "repos": [
+                {"repo": RUFF, "rev": other, "hooks": [{"id": "ruff", "entry": "x"}]},
+                {"repo": RUFF, "rev": REV, "hooks": [{"id": "ruff"}]},
+            ]
+        }
+        chosen = selection.select(self.index, config)
+        self.assertEqual(chosen.environments, 1)
+        self.assertEqual(chosen.missing, (f"{RUFF} (ruff)",))
+
+    def test_local_script_refuses_the_seed_and_nothing_else(self) -> None:
+        """A shared id does not cost a hook with dependencies its match.
+
+        Two local hooks named 'x' run the same script with metadata.
+        prek reads it for the one without dependencies, whose request
+        is the seed's, and not for the one with them.
+        """
+        root = self.out.parent / "checkout"
+        root.mkdir()
+        _ = (root / "inline.py").write_bytes(fixtures.INLINE_SCRIPT)
+
+        def environment(dependencies: list[str], blob: str) -> dict[str, object]:
+            requested = {"repo": "local", "rev": "", "language": "python"}
+            return {
+                "requested": {**requested, "dependencies": dependencies},
+                "hooks": None,
+                "language": "python",
+                "dependencies": dependencies,
+                "blob": blob,
+            }
+
+        index: dict[str, object] = {
+            "environments": [environment([], "seed"), environment(["y"], "with-y")]
+        }
+        hooks = [
+            {"id": "x", "language": "python", "entry": "inline.py"},
+            {
+                "id": "x",
+                "language": "python",
+                "entry": "inline.py",
+                "additional_dependencies": ["y"],
+            },
+        ]
+        config = {"repos": [{"repo": "local", "hooks": hooks}]}
+        chosen = selection.select(index, config, None, root)
+        self.assertEqual(chosen.blobs, ("with-y",))
+        self.assertEqual(chosen.missing, ("local python (x)",))
+
+    def test_one_plain_declaration_keeps_the_environment(self) -> None:
+        """Of two declarations behind one request, the plain one is served.
+
+        A configuration may declare one hook id twice. prek builds each
+        declaration its own environment, so one that names a script
+        with metadata, or its own entry, does not cost the other the
+        bundled environment it would use.
+        """
+        root = self.out.parent / "checkout"
+        root.mkdir()
+        _ = (root / "inline.py").write_bytes(fixtures.INLINE_SCRIPT)
+        local = [
+            {"id": "x", "language": "python", "entry": "inline.py"},
+            {"id": "x", "language": "python", "entry": "python -m x"},
+        ]
+        remote = [{"id": "ruff", "entry": "tools/lint.py"}, {"id": "ruff"}]
+        for repo in (
+            {"repo": "local", "hooks": local},
+            {"repo": RUFF, "rev": REV, "hooks": remote},
+        ):
+            with self.subTest(repo=repo["repo"]):
+                config = {"repos": [repo]}
+                chosen = selection.select(self.index, config, None, root)
+                self.assertEqual((chosen.environments, chosen.missing), (1, ()))
+
+    def test_nested_configuration_checks_the_git_root_too(self) -> None:
+        """With --config, prek resolves a local entry at the Git root.
+
+        The configuration is ci/hooks.yaml. prek run without --config
+        resolves 'tools/lint.py' under ci/, and with it under the Git
+        root; either script having metadata refuses the seed.
+        """
+        top = self.out.parent / "checkout"
+        (top / ".git").mkdir(parents=True)
+        (top / "ci" / "tools").mkdir(parents=True)
+        (top / "tools").mkdir()
+        hook = {"id": "x", "language": "python", "entry": "tools/lint.py"}
+        config = {"repos": [{"repo": "local", "hooks": [hook]}]}
+        cases = (
+            (fixtures.PLAIN_SCRIPT, fixtures.PLAIN_SCRIPT, True),
+            (fixtures.INLINE_SCRIPT, fixtures.PLAIN_SCRIPT, False),
+            (fixtures.PLAIN_SCRIPT, fixtures.INLINE_SCRIPT, False),
+        )
+        for at_root, beside, served in cases:
+            with self.subTest(at_root=at_root, beside=beside):
+                _ = (top / "tools" / "lint.py").write_bytes(at_root)
+                _ = (top / "ci" / "tools" / "lint.py").write_bytes(beside)
+                chosen = selection.select(self.index, config, None, top / "ci")
+                self.assertEqual(chosen.environments, int(served))
+
+    def test_external_configuration_checks_the_working_git_root(self) -> None:
+        """A configuration outside the checkout still finds its scripts.
+
+        With config_path /elsewhere/hooks.yaml, prek --config resolves a
+        local entry at the Git root of the directory it runs in, the
+        checkout, which neither the configuration's directory nor any
+        directory above it holds.
+        """
+        checkout = self.out.parent / "checkout"
+        (checkout / ".git").mkdir(parents=True)
+        _ = (checkout / "lint.py").write_bytes(fixtures.INLINE_SCRIPT)
+        elsewhere = self.out.parent / "elsewhere"
+        elsewhere.mkdir()
+        hook = {"id": "x", "language": "python", "entry": "lint.py"}
+        config = {"repos": [{"repo": "local", "hooks": [hook]}]}
+        with mock.patch.object(Path, "cwd", return_value=checkout):
+            chosen = selection.select(self.index, config, None, elsewhere)
+        self.assertEqual(chosen.environments, 0)
+        self.assertEqual(chosen.missing, ("local python (x)",))
+
     def test_dependency_free_local_hook_uses_the_seed(self) -> None:
         """A local hook with no dependencies is served by the seed."""
         hook = {"id": "x", "language": "python"}
         chosen = self.select({"repo": "local", "hooks": [hook]})
         self.assertEqual((chosen.environments, chosen.missing), (1, ()))
         self.assertLessEqual(self.seed(), set(chosen.blobs))
+
+    def test_local_hook_whose_script_declares_dependencies(self) -> None:
+        """The seed is not the environment of a script with PEP 723 metadata.
+
+        prek reads the script beside the configuration and builds the
+        hook an environment with the dependencies it declares, so the
+        seed would be fetched for nothing and the hook counted as
+        served. A script without metadata, an entry that names no file,
+        and one whose script cannot be placed are told apart.
+        """
+        root = self.out.parent / "checkout"
+        (root / "tools").mkdir(parents=True)
+        _ = (root / "tools" / "inline.py").write_bytes(fixtures.INLINE_SCRIPT)
+        _ = (root / "tools" / "plain.py").write_bytes(fixtures.PLAIN_SCRIPT)
+        cases = (
+            ("tools/inline.py --check", False),
+            ("./tools/plain.py", True),
+            ("python -m tool", True),
+            ("tools/../tools/plain.py", False),
+            ("'tools/plain.py'", False),
+        )
+        for entry, served in cases:
+            with self.subTest(entry=entry):
+                hook = {"id": "x", "language": "python", "entry": entry}
+                config = {"repos": [{"repo": "local", "hooks": [hook]}]}
+                chosen = selection.select(self.index, config, None, root)
+                self.assertEqual(chosen.environments, int(served))
+                self.assertEqual(len(chosen.missing), int(not served))
 
     def test_other_revision_is_missing(self) -> None:
         """A hook at a revision the bundle lacks is reported, not served."""
@@ -357,6 +539,35 @@ class InstallTest(_Case):
         with self.assertRaisesRegex(install.InstallError, "climbs after descending"):
             _ = self.install(name)
         self.assert_nothing_written()
+
+
+class DefaultStoreTest(unittest.TestCase):
+    """The store a lint job installs into is the one prek will read."""
+
+    def store(self, **environ: str) -> Path:
+        """Resolve the store for a runner whose home is /home/runner."""
+        return install.default_store({"HOME": "/home/runner", **environ})
+
+    def test_prek_home_wins(self) -> None:
+        """PREK_HOME is the store, whatever the cache directory."""
+        found = self.store(PREK_HOME="/srv/prek", XDG_CACHE_HOME="/tmp/cache")
+        self.assertEqual(found, Path("/srv/prek"))
+
+    def test_prek_home_with_a_tilde(self) -> None:
+        """prek expands a leading ~ in PREK_HOME, and so does this."""
+        self.assertEqual(self.store(PREK_HOME="~/p"), Path("/home/runner/p"))
+
+    def test_absolute_cache_home(self) -> None:
+        """Without PREK_HOME, an absolute XDG_CACHE_HOME holds the store."""
+        found = self.store(XDG_CACHE_HOME="/tmp/cache")
+        self.assertEqual(found, Path("/tmp/cache/prek"))
+
+    def test_default_cache(self) -> None:
+        """Unset, empty or relative, the cache directory is ~/.cache."""
+        expected = Path("/home/runner/.cache/prek")
+        for environ in ({}, {"XDG_CACHE_HOME": ""}, {"XDG_CACHE_HOME": "cache"}):
+            with self.subTest(environ=environ):
+                self.assertEqual(self.store(**environ), expected)
 
 
 if __name__ == "__main__":

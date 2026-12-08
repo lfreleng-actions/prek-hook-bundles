@@ -42,7 +42,7 @@ from hookbundles.archive import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Generator, Mapping, Sequence
 
 _CHUNK = 1024 * 1024
 
@@ -53,6 +53,25 @@ class NotApplicable(Exception):
 
 class InstallError(Exception):
     """A blob is missing or malformed, or could not be written."""
+
+
+def default_store(environ: Mapping[str, str]) -> Path:
+    """Return the store prek will use, found as prek finds it.
+
+    PREK_HOME where it is set, with a leading ~ expanded as prek does.
+    Otherwise 'prek' in the XDG cache directory: XDG_CACHE_HOME when
+    it is an absolute path, and ~/.cache when it is unset or relative.
+    """
+    home = Path(environ.get("HOME") or Path.home())
+    configured = environ.get("PREK_HOME")
+    if configured:
+        if configured == "~" or configured.startswith("~/"):
+            return home / configured[2:]
+        return Path(configured)
+    cache = Path(environ.get("XDG_CACHE_HOME") or "")
+    if not cache.is_absolute():
+        cache = home / ".cache"
+    return cache / "prek"
 
 
 @dataclass(frozen=True)

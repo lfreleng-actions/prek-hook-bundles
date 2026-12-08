@@ -34,7 +34,8 @@ from typing import TYPE_CHECKING
 
 from hookbundles import values
 from hookbundles.archive import TOOL_BUCKETS, Rejected
-from hookbundles.plan import key_json, load_yaml
+from hookbundles.entries import inline_entry
+from hookbundles.plan import default_version, key_json, load_yaml
 
 if TYPE_CHECKING:
     from hookbundles.plan import Unit
@@ -60,9 +61,40 @@ _ENV_DIR = re.compile(r"(python|pygrep|node|golang)-[A-Za-z0-9]{20}")
 # additional dependencies in order.
 Shape = tuple[str, tuple[str, ...]]
 
-# The shapes each hook repository's manifest gives its hooks, keyed by
+# Why a hook of a planned unit gets no build.
+VERSION_REASON = (
+    "its repository's manifest asks for a language version, which no bundle carries"
+)
+INLINE_REASON = (
+    "its entry script may carry PEP 723 metadata, which gives it an"
+    " environment of its own"
+)
+DUPLICATE_REASON = (
+    "its repository's manifest defines it more than once, and prek uses only the first"
+)
+LANGUAGE_REASON = "its language is not one a bundle carries an environment for"
+
+
+@dataclass(frozen=True)
+class ManifestHook:
+    """What a hook repository's manifest says of one hook's environment.
+
+    versioned is whether it asks for a language version, inline
+    whether its entry script may carry PEP 723 metadata, and duplicate
+    whether the manifest defines its id more than once. Any of them
+    leaves the hook an environment no build here can be sure of.
+    """
+
+    language: str
+    dependencies: tuple[str, ...]
+    versioned: bool = False
+    inline: bool = False
+    duplicate: bool = False
+
+
+# What each hook repository's manifest says of its hooks, keyed by
 # (URL, revision) and then by hook id.
-Manifests = dict[tuple[str, str], dict[str, Shape]]
+Manifests = dict[tuple[str, str], dict[str, ManifestHook]]
 
 
 @dataclass
@@ -77,6 +109,10 @@ class Group:
     manifest: bytes | None = None
     problem: str | None = None
     children: set[str] = field(default_factory=set)
+    # In a clone, the paths below it of files that may carry PEP 723
+    # metadata: those that open a block, those too large to read, and
+    # every symbolic link, whose target this does not follow.
+    scripts: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -105,22 +141,49 @@ def parse_marker(group: Group) -> dict[str, object]:
     return marker
 
 
-def _manifest_shapes(group: Group) -> dict[str, Shape]:
-    """Return the shape a clone's manifest gives each of its hooks."""
-    shapes: dict[str, Shape] = {}
+def _manifest_hooks(group: Group) -> dict[str, ManifestHook]:
+    """Return what a clone's manifest says of each of its hooks.
+
+    prek keeps a manifest's language_version unless a configuration
+    overrides it, and builds a separate environment for the version it
+    names; it does the same for the dependencies and version a Python
+    entry script declares. Such a hook is marked, so it shares no
+    container with a sibling whose environment it would differ from. So
+    is an id the manifest defines more than once: prek uses the first
+    definition, and which one this would read is not worth staking a
+    sibling's environment on.
+    """
+    hooks: dict[str, ManifestHook] = {}
     try:
         manifest = load_yaml((group.manifest or b"").decode())
     except Exception:  # noqa: BLE001 - whatever a YAML parser raises
-        return shapes
-    for item in values.sequence(manifest) or []:
-        hook = values.mapping(item) or {}
-        name = values.string(hook.get("id"))
-        language = values.string(hook.get("language"))
+        return hooks
+    items = [values.mapping(item) for item in values.sequence(manifest) or []]
+    names = [values.string(hook.get("id")) if hook else None for hook in items]
+    if None in names:
+        # An item this cannot read as a hook with a string id, which prek
+        # may still read as one: a YAML integer, say, that it takes as
+        # text. Its id could repeat another's, so nothing here is sure.
+        return hooks
+    for hook, name in zip(items, names, strict=True):
+        if hook is None or name is None:
+            continue
+        if names.count(name) > 1:
+            hooks[name] = ManifestHook("", (), duplicate=True)
+            continue
+        language = values.string(hook.get("language")) or ""
         raw = hook.get("additional_dependencies")
         dependencies = () if raw is None else values.strings(raw)
-        if name and language and dependencies is not None:
-            shapes[name] = (language, dependencies)
-    return shapes
+        versioned = not default_version(hook.get("language_version"))
+        if not name or not (versioned or (language and dependencies is not None)):
+            continue
+        hooks[name] = ManifestHook(
+            language=language,
+            dependencies=dependencies or (),
+            versioned=versioned,
+            inline=inline_entry(hook.get("entry"), group.scripts),
+        )
+    return hooks
 
 
 def read_manifests(repos: dict[str, Group]) -> Manifests:
@@ -141,7 +204,7 @@ def read_manifests(repos: dict[str, Group]) -> Manifests:
         repo = values.string(marker.get("repo"))
         rev = values.string(marker.get("rev"))
         if repo is not None and rev is not None:
-            manifests[repo, rev] = _manifest_shapes(group)
+            manifests[repo, rev] = _manifest_hooks(group)
     return manifests
 
 
@@ -183,6 +246,42 @@ class Build:
         return replace(self.unit, hooks=self.hooks).config()
 
 
+def declined(unit: Unit, manifests: Manifests) -> dict[str, str]:
+    """Return the unit's hooks no build may serve, each with the reason.
+
+    A bundle carries one toolchain a language, and builds a hook only
+    the environment its manifest describes. A hook the manifest asks a
+    language version for, or a Python hook whose entry script may
+    declare its own, gets neither, so it builds on the runner, as the
+    planner sends a hook whose configuration asks for a version.
+    """
+    if unit.local:
+        return {}
+    manifest = manifests.get((unit.repo, unit.rev), {})
+    found: dict[str, str] = {}
+    for name in sorted(unit.hooks):
+        hook = manifest.get(name)
+        if hook is None:
+            continue
+        if hook.duplicate:
+            found[name] = DUPLICATE_REASON
+        elif hook.versioned:
+            found[name] = VERSION_REASON
+        elif (unit.language or hook.language) not in TOOL_BUCKETS:
+            # No build could be accepted: the assembler takes only the
+            # environments of the languages whose toolchains it seeds.
+            found[name] = LANGUAGE_REASON
+        elif (
+            hook.inline
+            and (unit.language or hook.language) == "python"
+            and not (unit.dependencies or hook.dependencies)
+        ):
+            # prek reads the entry script only for a hook with no
+            # additional_dependencies, so only such a hook is declined.
+            found[name] = INLINE_REASON
+    return found
+
+
 def builds_for(unit: Unit, manifests: Manifests) -> list[Build]:
     """Return the builds a unit needs: one for each distinct environment.
 
@@ -191,16 +290,19 @@ def builds_for(unit: Unit, manifests: Manifests) -> list[Build]:
     and, where the unit sets no dependencies, the manifest's
     dependencies. Hooks that agree on both share a build, and hooks
     that differ in either get one each. A hook the manifest does not
-    define gets none, so a unit can come back with no build at all.
+    define, or one declined, gets none, so a unit can come back with
+    no build at all.
     """
     if unit.local:
         return [Build(unit, (unit.language, unit.dependencies), None)]
     manifest = manifests.get((unit.repo, unit.rev), {})
+    refused = declined(unit, manifests)
     served: dict[Shape, list[str]] = {}
     for name in unit.hooks:
-        if name in manifest:
-            language, dependencies = manifest[name]
-            shape = (unit.language or language, unit.dependencies or dependencies)
+        hook = manifest.get(name)
+        if hook is not None and name not in refused:
+            language = unit.language or hook.language
+            shape = (language, unit.dependencies or hook.dependencies)
             served.setdefault(shape, []).append(name)
     return [
         Build(unit, shape, tuple(sorted(names)))

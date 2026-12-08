@@ -259,8 +259,9 @@ def _hooks(arguments: Arguments) -> set[str] | None:
 def _select(arguments: Arguments) -> int:
     """Print the blobs a configuration's hooks need, one a line."""
     index = _read_json(arguments.path("index"))
-    config = planner.load_yaml(arguments.path("hook_config").read_text())
-    chosen = selection.select(index, config, _hooks(arguments))
+    path = arguments.path("hook_config")
+    config = planner.load_yaml(path.read_text())
+    chosen = selection.select(index, config, _hooks(arguments), path.parent)
     served = chosen.wanted - len(chosen.missing)
     summary = [
         f"The bundle has {chosen.environments} environments"
@@ -312,6 +313,7 @@ def _pull(arguments: Arguments) -> int:
         hooks=_hooks(arguments),
         work=arguments.path("work"),
         password=os.environ.get(PASSWORD_VARIABLE, ""),
+        root=arguments.path("hook_config").parent,
     )
     try:
         report = puller.pull(request, _runner(arguments))
@@ -344,11 +346,7 @@ _Option = tuple[str, type[Path] | type[str] | type[int] | type[float], object]
 _CONFIG: _Option = ("--config", Path, Path("bundle.toml"))
 _HOOK_CONFIG: _Option = ("--hook-config", Path, Path(".pre-commit-config.yaml"))
 _RUNNER: tuple[_Option, ...] = (
-    (
-        "--prek-home",
-        Path,
-        Path(os.environ.get("PREK_HOME") or Path.home() / ".cache" / "prek"),
-    ),
+    ("--prek-home", Path, installer.default_store(os.environ)),
     ("--arch", str, platform.machine()),
     ("--image-os", str, os.environ.get("ImageOS", "")),
 )

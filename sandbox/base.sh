@@ -24,6 +24,24 @@ set -euo pipefail
 
 input="${HOME}/in"
 
+# prek writes a clone's marker, .prek-repo.json, with an ordinary write
+# once the checkout is in place, so a hook repository that commits the
+# marker as a symbolic link has that write sent wherever the link
+# points: into tools/, another clone or a seed environment. Nothing
+# from the repository runs, so the link is still there afterwards.
+# Stop at the first one: the builder then commits and exports nothing
+# this stage left.
+check_markers() {
+  local repos="${PREK_HOME}/repos" bad
+  [ -d "${repos}" ] || return 0
+  bad="$(find "${repos}" -mindepth 2 -maxdepth 2 -name .prek-repo.json \
+    ! -type f -print -quit)"
+  if [ -n "${bad}" ]; then
+    echo "A clone's marker is not a regular file: ${bad}" >&2
+    exit 1
+  fi
+}
+
 # prek prefers a Python it manages over one it finds, so installing
 # the pinned release into its store is what selects it.
 UV_PYTHON_INSTALL_DIR="${PREK_HOME}/tools/python" \
@@ -51,6 +69,7 @@ for config in "${input}"/units/*.json; do
       sed 's/^/  /' list.err >&2
     fi
   )
+  check_markers
 done
 
 version="$(prek --version)"

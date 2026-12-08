@@ -17,9 +17,10 @@ environment on the runner, exactly as it does without a bundle.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from hookbundles import plan, values
+from hookbundles import entries, plan, values
 from hookbundles.archive import TOOL_BUCKETS
 
 if TYPE_CHECKING:
@@ -67,16 +68,80 @@ def _serves(entry: dict[str, object], hook: str) -> bool:
     return served is None or hook in (values.strings(served) or ())
 
 
+def _git_root(directory: Path) -> Path | None:
+    """Return the nearest directory at or above this one holding a .git."""
+    for candidate in (directory, *directory.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def _roots(root: Path) -> tuple[Path, ...]:
+    """Return the directories prek may resolve a local entry against.
+
+    prek resolves it against the configuration's directory when it
+    finds the configuration itself, and against the Git root of the
+    directory it runs in when it is given one with --config. Which a
+    job does is not known here, so all count: the directory holding the
+    configuration, the Git root above it, and the Git root above the
+    working directory, for a configuration kept outside the checkout.
+    """
+    here = root.absolute()
+    found = (here, _git_root(here), _git_root(Path.cwd()))
+    return tuple(dict.fromkeys(path for path in found if path is not None))
+
+
+def _may_declare(
+    key: plan.Key, hook: dict[str, object], roots: tuple[Path, ...]
+) -> bool:
+    """Whether one hook declaration's entry script may declare its environment.
+
+    prek reads PEP 723 metadata from the entry it runs. A local hook's
+    script is in the checkout, and is read here, under each directory
+    prek may resolve it against, when the declaration asks for Python
+    with no dependencies. A remote hook's script is in its clone, which
+    a lint job has not got before it installs, so a declaration naming
+    its own entry may.
+    """
+    if key[0] == "local":
+        return key[2:] == ("python", ()) and any(
+            entries.declares(hook.get("entry"), root) for root in roots
+        )
+    return "entry" in hook
+
+
+def _reads_script(entry: dict[str, object]) -> bool:
+    """Whether prek reads an entry script for a hook this environment serves.
+
+    It does for a Python hook with no dependencies, and for no other.
+    """
+    dependencies = values.strings(entry.get("dependencies"))
+    return entry.get("language") == "python" and not dependencies
+
+
 def select(
-    index: dict[str, object], config: object, hooks: Collection[str] | None = None
+    index: dict[str, object],
+    config: object,
+    hooks: Collection[str] | None = None,
+    root: Path | None = None,
 ) -> Selection:
     """Choose the blobs that serve a configuration.
 
     hooks, when given, limits the choice to those hook ids, for a job
-    that runs part of the configuration.
+    that runs part of the configuration. root is the directory holding
+    the configuration, by default the working directory; a local hook's
+    entry script is looked for there and at the Git roots above it and
+    above the working directory.
     """
-    found, _ = plan.requirements(config)
-    wants = {(key, name) for key, name in found if hooks is None or name in hooks}
+    found, _ = plan.declarations(config)
+    roots = _roots(root or Path())
+    # Whether each declaration behind a request may declare its own
+    # environment. Declarations of one id and requirement collapse into
+    # one request, and one that may not keeps the environment for it.
+    behind: dict[tuple[plan.Key, str], list[bool]] = {}
+    for key, name, hook in found:
+        if hooks is None or name in hooks:
+            behind.setdefault((key, name), []).append(_may_declare(key, hook, roots))
     environments = _entries(index, "environments")
     tools = values.mapping(index.get("tools")) or {}
 
@@ -84,13 +149,15 @@ def select(
     buckets: set[str] = set()
     remote: set[tuple[object, object]] = set()
     missing: list[str] = []
-    for key, name in sorted(wants):
+    for key, name in sorted(behind):
         wanted = plan.key_json(key)
         matches = [
             entry
             for entry in environments
             if entry.get("requested") == wanted and _serves(entry, name)
         ]
+        if all(behind[key, name]):
+            matches = [entry for entry in matches if not _reads_script(entry)]
         if not matches:
             label = key[0] if key[0] != "local" else f"local {key[2]}"
             missing.append(" ".join((label, *key[3], f"({name})")))
@@ -116,7 +183,7 @@ def select(
     return Selection(
         blobs=tuple(dict.fromkeys(blobs)),
         environments=len(chosen),
-        wanted=len(wants),
+        wanted=len(behind),
         missing=tuple(missing),
     )
 

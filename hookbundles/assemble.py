@@ -46,6 +46,7 @@ from hookbundles.archive import (
     reach,
     sanitised,
 )
+from hookbundles.entries import INLINE_METADATA, MAX_SCRIPT_BYTES
 from hookbundles.markers import (
     MANIFEST,
     MARKERS,
@@ -54,6 +55,7 @@ from hookbundles.markers import (
     Group,
     builds_for,
     check_marker,
+    declined,
     parse_marker,
     read_manifests,
 )
@@ -68,6 +70,12 @@ if TYPE_CHECKING:
 
 _MAX_MARKER_BYTES = 64 * 1024
 _MAX_MANIFEST_BYTES = 1024 * 1024
+# A clone's file larger than this is not read for PEP 723 metadata, and
+# is counted as one that may carry it.
+_MAX_SCRIPT_BYTES = MAX_SCRIPT_BYTES
+# The most of a clone's file that is ever read: as a script, or as the
+# manifest.
+_MAX_READ_BYTES = max(_MAX_SCRIPT_BYTES, _MAX_MANIFEST_BYTES)
 _CHUNK = 1024 * 1024
 
 
@@ -105,21 +113,45 @@ def scan(path: Path, root: str, home: str) -> dict[str, Group]:
                 group.problem = str(error)
                 continue
             group.files += 1
+            # A file in a clone: the base stage's checkout of a hook
+            # repository, where prek looks for an entry script.
+            clone = root == "repos" and len(parts) > 2
+            if clone and member.issym():
+                group.scripts.add("/".join(parts[2:]))
             if not member.isreg():
                 continue
             group.size += member.size
             base = f"{root}/{group.name}/"
-            if name == base + str(MARKERS.get(root)):
-                if member.size > _MAX_MARKER_BYTES:
-                    group.problem = f"{name}: marker is implausibly large"
-                    continue
-                handle = tar.extractfile(member)
-                group.marker = handle.read() if handle else None
-            elif root == "repos" and name == base + MANIFEST:
-                if member.size <= _MAX_MANIFEST_BYTES:
-                    handle = tar.extractfile(member)
-                    group.manifest = handle.read() if handle else None
+            marker = name == base + str(MARKERS.get(root))
+            if marker and member.size > _MAX_MARKER_BYTES:
+                group.problem = f"{name}: marker is implausibly large"
+                continue
+            # The archive is a stream, so each member is read once, here.
+            data = (
+                _read(tar, member)
+                if marker or (clone and member.size <= _MAX_READ_BYTES)
+                else None
+            )
+            if marker:
+                group.marker = data
+                continue
+            if not clone:
+                continue
+            if (
+                data is None
+                or member.size > _MAX_SCRIPT_BYTES
+                or INLINE_METADATA.search(data)
+            ):
+                group.scripts.add("/".join(parts[2:]))
+            if name == base + MANIFEST and member.size <= _MAX_MANIFEST_BYTES:
+                group.manifest = data
     return groups
+
+
+def _read(tar: tarfile.TarFile, member: tarfile.TarInfo) -> bytes | None:
+    """Return a regular member's contents."""
+    handle = tar.extractfile(member)
+    return handle.read() if handle else None
 
 
 def _accept_build(path: Path, base: Base, taken: set[str], build: Build) -> Environment:
@@ -223,8 +255,11 @@ def _skip(unit: Unit, label: str, reason: str) -> dict[str, object]:
 
 def _unbuildable(unit: Unit, manifests: Manifests) -> str:
     """Say why a unit has no build."""
-    if (unit.repo, unit.rev) not in manifests:
+    manifest = manifests.get((unit.repo, unit.rev))
+    if manifest is None:
         return "the base stage has no clone of its repository"
+    if not manifest:
+        return "its repository's manifest is not one this reads with certainty"
     return "its repository's manifest defines none of its hooks"
 
 
@@ -287,7 +322,10 @@ def assemble(
     skipped: list[dict[str, object]] = []
     for unit in plan.units:
         builds = builds_for(unit, manifests)
-        if not builds:
+        refused = declined(unit, manifests)
+        for name, reason in refused.items():
+            skipped.append(_skip(unit, f"{unit.label} ({name})", reason))
+        if not builds and set(refused) != set(unit.hooks):
             skipped.append(_skip(unit, unit.label, _unbuildable(unit, manifests)))
         for item in builds:
             path = work / "builds" / f"{item.uid}.tar"

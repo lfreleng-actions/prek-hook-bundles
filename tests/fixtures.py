@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
     from hookbundles.markers import Build, Manifests
 
+from hookbundles.markers import ManifestHook
+
 HOME = "/home/runner/.cache/prek"
 RUFF = "https://github.com/astral-sh/ruff-pre-commit"
 REV = "9026c9127e153371d7a78dfcb0c45ae2046a3d10"
@@ -33,23 +35,46 @@ OTHER_DIR = "python-" + "b" * 20
 VERSION = "3.13.1"
 
 # The hook repository's manifest: ruff with no dependencies of its own,
-# and a hook that brings one. JSON, which is YAML.
+# a hook that brings one, two that differ from ruff only in the
+# language version they ask for, a particular one and the default, and
+# one whose entry script declares its own dependencies in PEP 723
+# metadata. ruff-extra runs that script too, but prek reads it only for
+# a hook with no dependencies. JSON, which is YAML.
 MANIFEST = json.dumps(
     [
-        {"id": "ruff", "language": "python"},
+        {"id": "ruff", "language": "python", "entry": "ruff check"},
         {
             "id": "ruff-extra",
             "language": "python",
+            "entry": "scripts/lint.py",
             "additional_dependencies": ["./core[extra]"],
         },
+        {"id": "ruff-pinned", "language": "python", "language_version": "3.12"},
+        {"id": "ruff-default", "language": "python", "language_version": "default"},
+        {"id": "ruff-inline", "language": "python", "entry": "scripts/lint.py --x"},
+        {"id": "ruff-plain", "language": "python", "entry": "./scripts/plain.py"},
+        # Defined twice: prek uses the first, which brings a dependency.
+        {"id": "ruff-twice", "language": "python", "additional_dependencies": ["x"]},
+        {"id": "ruff-twice", "language": "python"},
+        {"id": "ruff-ruby", "language": "ruby"},
     ]
 ).encode()
 
-# What that manifest gives each hook, as the assembler reads it.
+# An entry script with PEP 723 metadata, and one without.
+INLINE_SCRIPT = b'#!/usr/bin/env python3\n# /// script\n# dependencies = ["x"]\n# ///\n'
+PLAIN_SCRIPT = b"#!/usr/bin/env python3\nprint('/// script')\n"
+
+# What that manifest says of each hook, as the assembler reads it.
 MANIFESTS: Manifests = {
     (RUFF, REV): {
-        "ruff": ("python", ()),
-        "ruff-extra": ("python", ("./core[extra]",)),
+        "ruff": ManifestHook("python", ()),
+        "ruff-extra": ManifestHook("python", ("./core[extra]",), inline=True),
+        "ruff-pinned": ManifestHook("python", (), versioned=True),
+        "ruff-default": ManifestHook("python", ()),
+        "ruff-inline": ManifestHook("python", (), inline=True),
+        "ruff-plain": ManifestHook("python", ()),
+        "ruff-twice": ManifestHook("", (), duplicate=True),
+        "ruff-ruby": ManifestHook("ruby", ()),
     }
 }
 
@@ -190,6 +215,9 @@ def base(work: Path, home: str = HOME) -> None:
         .directory("repos/0123456789abcdef")
         .file("repos/0123456789abcdef/.prek-repo.json", repo)
         .file("repos/0123456789abcdef/.pre-commit-hooks.yaml", MANIFEST)
+        .directory("repos/0123456789abcdef/scripts")
+        .file("repos/0123456789abcdef/scripts/lint.py", INLINE_SCRIPT, 0o755)
+        .file("repos/0123456789abcdef/scripts/plain.py", PLAIN_SCRIPT, 0o755)
         .close()
     )
     seeds = Tar(directory / "hooks.tar").directory("hooks")
