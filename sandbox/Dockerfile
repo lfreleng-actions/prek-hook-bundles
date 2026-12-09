@@ -17,7 +17,7 @@ FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158
 
 # The prek release here is the one a bundle serves: the installer
 # refuses a lint job that runs any other.
-FROM ghcr.io/j178/prek:0.4.14@sha256:27124ea262fbb865ef8064ceb257b2f000a36f212db564eb9bb28f8ea74deffd AS prek
+FROM ghcr.io/j178/prek:0.6.1@sha256:06c19bf2e3b9819dea21f37f18ca9ecadd209330a91d2959691eeba8190b81e3 AS prek
 
 FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
