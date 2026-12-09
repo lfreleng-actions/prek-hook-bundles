@@ -14,7 +14,7 @@
 name = "prek-hook-bundles"
 version = "0"
 requires-python = ">=3.12"
-dependencies = ["pyyaml==6.0.2"]
+dependencies = ["pyyaml==6.0.4"]
 
 [tool.mypy]
 strict = true
