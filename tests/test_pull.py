@@ -78,7 +78,12 @@ class _Store:
         self.manifests[_TAG] = json.dumps({"layers": layers}).encode()
 
 
-def _handler(store: _Store) -> type[BaseHTTPRequestHandler]:
+def _handler(store: _Store, port: int) -> type[BaseHTTPRequestHandler]:
+    # The server's own origins. Nothing a request carries reaches a
+    # response header: storage is another host, as for a real registry.
+    registry_origin = f"http://127.0.0.1:{port}"
+    storage_origin = f"http://localhost:{port}"
+
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: bytes = b"", **headers: str) -> None:
             self.send_response(status)
@@ -89,7 +94,6 @@ def _handler(store: _Store) -> type[BaseHTTPRequestHandler]:
             _ = self.wfile.write(body)
 
         def do_GET(self) -> None:  # noqa: N802 - the name http.server calls
-            host = f"http://{self.headers.get('Host')}"
             authorization = self.headers.get("Authorization")
             if self.path.startswith("/token"):
                 store.token_requests.append(authorization or "")
@@ -97,24 +101,27 @@ def _handler(store: _Store) -> type[BaseHTTPRequestHandler]:
             elif self.path.startswith("/storage/"):
                 store.storage_authorization.append(authorization)
                 if store.storage_challenge:
-                    challenge = f'Bearer realm="{host}/token",service="fake"'
+                    challenge = f'Bearer realm="{storage_origin}/token",service="fake"'
                     self._send(401, WWW_Authenticate=challenge)
                     return
                 blob = store.blobs.get(self.path.removeprefix("/storage/"))
                 self._send(200 if blob else 404, blob or b"")
             elif store.login and authorization != "Bearer pull-token":
-                realm = store.realm or f"{host}/token"
+                realm = store.realm or f"{registry_origin}/token"
                 challenge = f'Bearer realm="{realm}",service="fake",scope="pull"'
                 self._send(401, WWW_Authenticate=challenge)
             elif self.path.startswith(f"/v2/{_NAME}/manifests/"):
                 manifest = store.manifests.get(self.path.rsplit("/", 1)[1])
                 self._send(200 if manifest else 404, manifest or b"")
             elif self.path.startswith(f"/v2/{_NAME}/blobs/"):
-                digest = self.path.rsplit("/", 1)[1]
-                store.requested.append(digest)
-                # Storage is another host, as it is for a real registry.
-                storage = host.replace("127.0.0.1", "localhost")
-                self._send(307, Location=f"{storage}/storage/{digest}")
+                asked = self.path.rsplit("/", 1)[1]
+                store.requested.append(asked)
+                # Redirect to the stored digest, never to the path asked.
+                digest = next((key for key in store.blobs if key == asked), None)
+                if digest is None:
+                    self._send(404)
+                else:
+                    self._send(307, Location=f"{storage_origin}/storage/{digest}")
             else:
                 self._send(404)
 
@@ -146,7 +153,8 @@ class PullTest(unittest.TestCase):
         self.store = _Store()
         self.store.publish(self.index, blobs)
         self.verified = []
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self.store))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        server.RequestHandlerClass = _handler(self.store, server.server_port)
         thread = threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
         )
