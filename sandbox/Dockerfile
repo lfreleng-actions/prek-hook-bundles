@@ -13,7 +13,7 @@
 # The user and home directory match a GitHub-hosted runner's, because
 # hook environments embed the absolute path they were built at.
 
-FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
 # The prek release here is the one a bundle serves: the installer
 # refuses a lint job that runs any other.
