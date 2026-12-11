@@ -134,7 +134,7 @@ def parse_marker(group: Group) -> dict[str, object]:
     """Parse a group's marker as a mapping, or raise Rejected."""
     try:
         marker = values.mapping(values.parse(group.marker or b""))
-    except ValueError:
+    except (ValueError, RecursionError):
         raise Rejected("marker is not JSON") from None
     if marker is None:
         raise Rejected("marker is not a mapping")

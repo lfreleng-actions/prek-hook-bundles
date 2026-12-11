@@ -126,3 +126,8 @@ Run the tests, which need neither Docker nor a network:
 ```bash
 uv run --locked python -m unittest discover -s tests -t .
 ```
+
+The fuzz harnesses exercise archive members, environment markers and
+hook configurations. With Atheris installed, run a harness directly,
+for example `python tests/fuzz/fuzz_archive.py -runs=1000`; the same
+seeds replay in the unittest suite without Atheris.
