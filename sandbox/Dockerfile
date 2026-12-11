@@ -19,7 +19,7 @@ FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38
 # refuses a lint job that runs any other.
 FROM ghcr.io/j178/prek:0.6.1@sha256:06c19bf2e3b9819dea21f37f18ca9ecadd209330a91d2959691eeba8190b81e3 AS prek
 
-FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 # libatomic1: the Node.js release binaries link against it, and the
 # base image leaves it out.
