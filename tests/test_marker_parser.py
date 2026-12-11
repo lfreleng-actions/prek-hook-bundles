@@ -14,7 +14,6 @@ from hookbundles.markers import Group, parse_marker
 class MarkerParserTest(unittest.TestCase):
     """Malformed marker input must fail closed."""
 
-    @unittest.expectedFailure
     def test_deeply_nested_json_is_rejected(self) -> None:
         """A marker up to the accepted size limit cannot escape as RecursionError."""
         group = Group(root="hooks", name="python-" + "a" * 20, marker=b"[" * 65536)
